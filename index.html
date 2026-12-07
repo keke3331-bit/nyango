@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>にゃん語ほんやく</title>
+<meta name="theme-color" content="#2b2118">
+<meta name="description" content="猫の鳴き声をAIで聞き分けて、気持ちを推定するアプリ">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<style>
+  :root {
+    --bg: #2b2118; --card: #3a2d22; --ink: #fbf3e6; --muted: #c9b8a2;
+    --accent: #f2a541; --accent2: #e86f51; --ok: #7cc08a; --line: #4d3c2e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: "Hiragino Maru Gothic ProN", "M PLUS Rounded 1c", "Noto Sans JP", system-ui, sans-serif; }
+  main { max-width: 480px; margin: 0 auto; padding: 20px 18px calc(28px + env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  header img { width: 40px; height: 40px; border-radius: 10px; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: .04em; }
+  .status { font-size: 13px; color: var(--muted); min-height: 1.4em; margin: 4px 0 12px; }
+
+  .ctx { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 18px; }
+  .ctx button { border: 1px solid var(--line); background: transparent; color: var(--muted);
+    border-radius: 999px; padding: 7px 12px; font: inherit; font-size: 13px; }
+  .ctx button[aria-pressed="true"] { background: var(--accent); color: #2b2118; border-color: var(--accent); font-weight: 700; }
+  .label { font-size: 12px; color: var(--muted); letter-spacing: .08em; }
+
+  .mic-wrap { display: grid; place-items: center; margin: 10px 0 8px; position: relative; height: 210px; }
+  .ring { position: absolute; width: 170px; height: 170px; border-radius: 50%; background: var(--accent);
+    opacity: .18; transform: scale(1); transition: transform .08s linear; }
+  #mic { position: relative; width: 150px; height: 150px; border-radius: 50%; border: 0;
+    background: radial-gradient(circle at 35% 30%, #ffc56e, var(--accent) 55%, #d98a26);
+    color: #2b2118; font: inherit; font-size: 18px; font-weight: 800; box-shadow: 0 10px 30px #0006; }
+  #mic:disabled { filter: grayscale(.7) brightness(.7); }
+  #mic.rec { background: radial-gradient(circle at 35% 30%, #ff9a83, var(--accent2) 60%, #b8442c); color: #fff; }
+  .hint { text-align: center; font-size: 13px; color: var(--muted); margin-bottom: 18px; }
+
+  .result { background: var(--card); border-radius: 18px; padding: 18px; margin-bottom: 18px; display: none; }
+  .result.show { display: block; animation: pop .25s ease-out; }
+  @keyframes pop { from { transform: scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
+  .bubble { position: relative; background: var(--ink); color: #2b2118; border-radius: 16px; padding: 16px;
+    font-size: 22px; font-weight: 800; line-height: 1.4; margin-bottom: 12px; }
+  .bubble::after { content: ""; position: absolute; left: 26px; bottom: -10px; border: 10px solid transparent;
+    border-top-color: var(--ink); border-bottom: 0; }
+  .meta { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0 10px; }
+  .chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: #0003; color: var(--muted); }
+  .chip.intent { background: var(--accent); color: #2b2118; font-weight: 700; }
+  details { font-size: 13px; color: var(--muted); }
+  details ul { margin: 8px 0 0; padding-left: 18px; line-height: 1.7; }
+  .actions { display: flex; gap: 8px; margin-top: 14px; }
+  .actions button { flex: 1; border: 1px solid var(--line); background: transparent; color: var(--ink);
+    border-radius: 12px; padding: 10px 6px; font: inherit; font-size: 14px; }
+  .actions button.on { background: var(--ok); color: #1d2a1f; border-color: var(--ok); }
+
+  h2 { font-size: 15px; margin: 22px 0 8px; display: flex; justify-content: space-between; align-items: baseline; }
+  h2 button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline; }
+  .hist { list-style: none; margin: 0; padding: 0; }
+  .hist li { border-bottom: 1px solid var(--line); padding: 10px 2px; font-size: 14px; display: flex; gap: 10px; }
+  .hist time { color: var(--muted); font-size: 12px; white-space: nowrap; padding-top: 2px; }
+  .hist .fb { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .empty { color: var(--muted); font-size: 13px; }
+  footer { margin-top: 26px; font-size: 11.5px; color: var(--muted); line-height: 1.7; }
+  .install { display: none; width: 100%; margin-top: 10px; border: 1px dashed var(--accent); color: var(--accent);
+    background: transparent; border-radius: 12px; padding: 10px; font: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icons/icon-192.png" alt="">
+    <h1>にゃん語ほんやく</h1>
+  </header>
+  <div class="status" id="status">AIモデルを準備しています…</div>
+
+  <div class="label">いまの状況（任意）</div>
+  <div class="ctx" id="ctx">
+    <button data-ctx="none" aria-pressed="true">指定なし</button>
+    <button data-ctx="food" aria-pressed="false">ごはん前</button>
+    <button data-ctx="door" aria-pressed="false">ドア・窓の前</button>
+    <button data-ctx="pet" aria-pressed="false">撫でている</button>
+    <button data-ctx="back" aria-pressed="false">帰宅・留守番後</button>
+    <button data-ctx="stress" aria-pressed="false">病院・知らない場所</button>
+  </div>
+
+  <div class="mic-wrap">
+    <div class="ring" id="ring"></div>
+    <button id="mic" disabled>準備中</button>
+  </div>
+  <div class="hint" id="hint">猫が鳴いたらボタンを押して、スマホを近づけてください（最大6秒）</div>
+
+  <section class="result" id="result" aria-live="polite">
+    <div class="bubble" id="phrase"></div>
+    <div class="meta" id="meta"></div>
+    <details>
+      <summary>判定の根拠を見る</summary>
+      <ul id="reasons"></ul>
+    </details>
+    <div class="actions">
+      <button id="good">👍 合ってる</button>
+      <button id="bad">🤔 違うかも</button>
+      <button id="share">共有</button>
+    </div>
+  </section>
+
+  <h2>きろく <button id="clear">すべて消す</button></h2>
+  <ul class="hist" id="hist"></ul>
+
+  <button class="install" id="install">ホーム画面に追加する</button>
+
+  <footer>
+    鳴き声の種類（ニャー／ゴロゴロ／シャー など）はGoogleの音声分類AI「YAMNet」で判定し、
+    回数・長さ・音程の上がり下がりから気持ちを推定しています。猫の言葉を正確に訳すものではなく、
+    遊びと観察のきっかけとしてお使いください。体調が心配なときは獣医師に相談してください。
+    録音した音声は端末の中だけで処理し、外部に送信しません。
+  </footer>
+</main>
+
+<script type="module">
+import { aggregateClassification, extractFeatures, interpret } from './analysis.js';
+
+const MP_VER = '1.3.0';
+const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@${MP_VER}`;
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite';
+const MAX_SEC = 6;
+const HIST_KEY = 'nyango-history-v1';
+
+const $ = (id) => document.getElementById(id);
+const statusEl = $('status'), mic = $('mic'), ring = $('ring');
+let classifier = null, context = 'none', last = null;
+
+// ---------- AIモデルの読み込み ----------
+async function loadClassifier() {
+  if (window.__classifierOverride) return window.__classifierOverride; // テスト用
+  const { AudioClassifier, FilesetResolver } = await import(`${MP_BASE}/audio_bundle.mjs`);
+  const fileset = await FilesetResolver.forAudioTasks(`${MP_BASE}/wasm`);
+  return AudioClassifier.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: MODEL_URL },
+    maxResults: 25,
+  });
+}
+loadClassifier().then((c) => {
+  classifier = c;
+  mic.disabled = false; mic.textContent = '聞く';
+  statusEl.textContent = '準備できました。ネットがなくても使えます（2回目以降）';
+}).catch((e) => {
+  console.error(e);
+  mic.textContent = '読込失敗';
+  statusEl.textContent = 'AIモデルを読み込めませんでした。通信状況を確認して再読み込みしてください';
+});
+
+// ---------- 状況の選択 ----------
+$('ctx').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  context = b.dataset.ctx;
+  for (const x of $('ctx').children) x.setAttribute('aria-pressed', String(x === b));
+});
+
+// ---------- 録音 ----------
+let rec = null;
+async function startRec() {
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+  const ac = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ac.createMediaStreamSource(stream);
+  const proc = ac.createScriptProcessor(4096, 1, 1);
+  const chunks = [];
+  proc.onaudioprocess = (ev) => {
+    const d = ev.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(d));
+    let s = 0; for (let i = 0; i < d.length; i += 8) s += d[i] * d[i];
+    const lvl = Math.min(1, Math.sqrt(s / (d.length / 8)) * 6);
+    ring.style.transform = `scale(${1 + lvl * 0.45})`;
+    if (chunks.length * 4096 / ac.sampleRate >= MAX_SEC) stopRec();
+  };
+  src.connect(proc); proc.connect(ac.destination);
+  rec = { stream, ac, src, proc, chunks, started: performance.now() };
+  mic.classList.add('rec'); mic.textContent = '止める';
+  $('hint').textContent = '聞いています…鳴き終わったら「止める」';
+}
+
+async function stopRec() {
+  if (!rec) return;
+  const { stream, ac, src, proc, chunks } = rec; rec = null;
+  proc.onaudioprocess = null; src.disconnect(); proc.disconnect();
+  stream.getTracks().forEach((t) => t.stop());
+  const sr = ac.sampleRate; ac.close();
+  ring.style.transform = 'scale(1)';
+  mic.classList.remove('rec'); mic.textContent = '解析中…'; mic.disabled = true;
+
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const samples = new Float32Array(total);
+  let off = 0; for (const c of chunks) { samples.set(c, off); off += c.length; }
+  try {
+    analyze(samples, sr);
+  } finally {
+    mic.disabled = false; mic.textContent = '聞く';
+    $('hint').textContent = '猫が鳴いたらボタンを押して、スマホを近づけてください（最大6秒）';
+  }
+}
+
+mic.addEventListener('click', async () => {
+  if (rec) return stopRec();
+  try { await startRec(); }
+  catch (e) {
+    console.error(e);
+    statusEl.textContent = 'マイクを使えません。ブラウザの設定でマイクを許可してください';
+  }
+});
+
+// ---------- 解析と表示 ----------
+const LABEL_JA = { Speech: '人の声', Silence: '静かな音', Music: '音楽', Dog: '犬の声', Bird: '鳥の声',
+  'Inside, small room': '部屋の物音', Television: 'テレビの音' };
+
+function analyze(samples, sr) {
+  if (samples.length < sr * 0.3) { showMessage('短すぎました。もう一度どうぞ'); return; }
+  const results = classifier.classify(samples, sr);
+  const agg = aggregateClassification(results);
+  const feat = extractFeatures(samples, sr);
+  window.__lastFeatures = feat;
+  const r = interpret(agg, feat, context);
+  if (!r.isCat) {
+    const heard = LABEL_JA[r.topLabel] || r.topLabel;
+    showMessage(`猫の声が聞き取れませんでした（聞こえたのは「${heard}」っぽい音）。もう少し近づけてみてください`);
+    return;
+  }
+  last = { ...r, context, at: Date.now(), feedback: null };
+  render(last);
+  addHistory(last);
+}
+
+function showMessage(msg) {
+  last = null;
+  $('result').classList.add('show');
+  $('phrase').textContent = msg;
+  $('meta').innerHTML = ''; $('reasons').innerHTML = '';
+  setActionsVisible(false);
+}
+function setActionsVisible(v) {
+  document.querySelector('.actions').style.display = v ? 'flex' : 'none';
+  document.querySelector('details').style.display = v ? 'block' : 'none';
+}
+
+function render(r) {
+  $('result').classList.remove('show'); void $('result').offsetWidth; $('result').classList.add('show');
+  $('phrase').textContent = `「${r.phrase}」`;
+  $('meta').innerHTML = '';
+  const chips = [[r.intentLabel, 'intent'], [`確からしさ: ${r.confidence}`, '']];
+  for (const [t, cls] of chips) { const s = document.createElement('span'); s.className = `chip ${cls}`; s.textContent = t; $('meta').append(s); }
+  $('reasons').innerHTML = '';
+  for (const t of [...r.reasons, `猫の声らしさ（AIスコア）: ${Math.round(r.catScore * 100)}%`]) {
+    const li = document.createElement('li'); li.textContent = t; $('reasons').append(li);
+  }
+  $('good').classList.remove('on'); $('bad').classList.remove('on');
+  setActionsVisible(true);
+}
+
+// ---------- フィードバック・共有 ----------
+function setFeedback(v) {
+  if (!last) return;
+  last.feedback = v;
+  $('good').classList.toggle('on', v === 'good');
+  $('bad').classList.toggle('on', v === 'bad');
+  const h = loadHistory(); const item = h.find((x) => x.at === last.at);
+  if (item) { item.feedback = v; saveHistory(h); renderHistory(); }
+}
+$('good').onclick = () => setFeedback('good');
+$('bad').onclick = () => setFeedback('bad');
+$('share').onclick = async () => {
+  if (!last) return;
+  const text = `🐱「${last.phrase}」\n（${last.intentLabel}／にゃん語ほんやく）`;
+  try {
+    if (navigator.share) await navigator.share({ text, url: location.href });
+    else { await navigator.clipboard.writeText(text); statusEl.textContent = 'コピーしました'; }
+  } catch { /* キャンセル */ }
+};
+
+// ---------- 履歴（端末内のみ） ----------
+function loadHistory() { try { return JSON.parse(localStorage.getItem(HIST_KEY)) || []; } catch { return []; } }
+function saveHistory(h) { try { localStorage.setItem(HIST_KEY, JSON.stringify(h.slice(0, 100))); } catch {} }
+function addHistory(r) {
+  const h = loadHistory();
+  h.unshift({ at: r.at, phrase: r.phrase, intentLabel: r.intentLabel, context: r.context, feedback: null });
+  saveHistory(h); renderHistory();
+}
+function renderHistory() {
+  const h = loadHistory(), ul = $('hist'); ul.innerHTML = '';
+  if (!h.length) { ul.innerHTML = '<li class="empty">まだ記録はありません</li>'; return; }
+  for (const x of h.slice(0, 30)) {
+    const li = document.createElement('li');
+    const d = new Date(x.at);
+    const time = document.createElement('time');
+    time.textContent = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const body = document.createElement('span'); body.textContent = `「${x.phrase}」`;
+    const fb = document.createElement('span'); fb.className = 'fb';
+    fb.textContent = x.feedback === 'good' ? '👍' : x.feedback === 'bad' ? '🤔' : x.intentLabel;
+    li.append(time, body, fb); ul.append(li);
+  }
+}
+$('clear').onclick = () => { if (confirm('記録をすべて消しますか？')) { saveHistory([]); renderHistory(); } };
+renderHistory();
+
+// ---------- PWA ----------
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+let deferred = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; $('install').style.display = 'block'; });
+$('install').onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $('install').style.display = 'none'; };
+</script>
+</body>
+</html>
