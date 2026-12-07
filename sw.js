@@ -1,7 +1,8 @@
 // アプリ本体は先に保存、AIモデルとライブラリは初回に取得したものを保存してオフラインでも動かす
-const VERSION = 'nyango-v1';
-const SHELL = ['./', './index.html', './analysis.js', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
-const RUNTIME_HOSTS = ['cdn.jsdelivr.net', 'storage.googleapis.com'];
+const VERSION = 'nyango-v2';
+const SHELL = ['./', './index.html', './analysis.js', './learn.js', './manifest.json', './icons/icon-192.png', './icons/icon-512.png',
+  './models/yamnet.tflite', './data/model_stats.json'];
+const RUNTIME_HOSTS = ['cdn.jsdelivr.net'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

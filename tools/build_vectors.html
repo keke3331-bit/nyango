@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>CatMeows ベクトル生成</title></head>
+<body>
+<p>CatMeows の各音声をアプリと同じ手順でベクトル化します。完了すると catmeows_vec.bin / .json をダウンロードできます。</p>
+<button id="run">実行</button> <span id="st"></span>
+<script type="module">
+import { aggregateClassification, extractFeatures, yamnetVector, buildVector, VECTOR_DIM } from '../analysis.js';
+import { quantize } from '../learn.js';
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@1.3.0';
+async function run() {
+  const st = document.getElementById('st');
+  const { AudioClassifier, FilesetResolver } = await import(`${MP}/audio_bundle.mjs`);
+  const fs = await FilesetResolver.forAudioTasks(`${MP}/wasm`);
+  const clf = await AudioClassifier.createFromOptions(fs, { baseOptions: { modelAssetPath: '../models/yamnet.tflite' }, maxResults: -1 });
+  const meta = await (await fetch('../data/catmeows.json')).json();
+  const pcm = new Int16Array(await (await fetch('../data/catmeows.bin')).arrayBuffer());
+  const out = new Uint8Array(meta.count * VECTOR_DIM);
+  let labels = '', cats = [], catScores = [];
+  meta.items.forEach((it, i) => {
+    const s = new Float32Array(it.n);
+    for (let j = 0; j < it.n; j++) s[j] = pcm[it.o + j] / 32768;
+    const res = clf.classify(s, meta.sr);
+    const v = buildVector(yamnetVector(res), extractFeatures(s, meta.sr));
+    out.set(quantize(v), i * VECTOR_DIM);
+    labels += it.c; cats.push(it.cat);
+    const agg = aggregateClassification(res);
+    catScores.push(Math.max(...Object.values(agg.cat)));
+    if (i % 20 === 0) st.textContent = `${i}/${meta.count}`;
+  });
+  st.textContent = '完了';
+  window.__result = { bin: out, meta: { dim: VECTOR_DIM, count: meta.count, labels, cats, source: meta.source, license: meta.license }, catScores };
+  const dl = (data, name, type) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type })); a.download = name; a.textContent = name; document.body.append(' ', a); };
+  dl(out, 'catmeows_vec.bin', 'application/octet-stream');
+  dl(JSON.stringify(window.__result.meta), 'catmeows_vec.json', 'application/json');
+}
+document.getElementById('run').onclick = () => run().catch((e) => { document.getElementById('st').textContent = String(e); console.error(e); });
+</script>
+</body></html>
