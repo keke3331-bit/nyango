@@ -1,0 +1,24 @@
+name: AIモデルの取り込み
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/model.yml']
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: YAMNet（MediaPipe 版）をダウンロード
+        run: |
+          mkdir -p models
+          curl -fL -o models/yamnet.tflite https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/1/yamnet.tflite
+          ls -la models
+      - name: コミット
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add models/
+          git diff --cached --quiet || (git commit -m "YAMNetモデルを同梱 [skip ci]" && git push)
