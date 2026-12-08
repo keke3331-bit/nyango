@@ -280,11 +280,17 @@ const pick = (arr, seed) => arr[Math.abs(Math.floor(seed)) % arr.length];
 /** 分類結果＋音響特徴＋状況から、意図とフレーズを決める */
 export function interpret(agg, feat, context = 'none', seed = Date.now()) {
   const { cat } = agg;
-  const pets = (agg.all && (agg.all['Domestic animals, pets'] || 0)) || 0;
-  const catScore = Math.max(cat.Meow, cat.Purr, cat.Hiss, cat.Caterwaul, cat.Cat, pets * 0.6);
+  const all = agg.all || {};
+  const best = (names) => Math.max(0, ...names.map((n) => all[n] || 0));
+  const catScore = Math.max(cat.Meow, cat.Purr, cat.Hiss, cat.Caterwaul, cat.Cat);
+  // 犬の声・赤ちゃんの泣き声のほうが強いときは猫と判定しない（公開データでのテスト結果から）
+  const dogScore = best(['Dog', 'Bark', 'Howl', 'Whimper (dog)', 'Bow-wow', 'Growling', 'Yip']);
+  const babyScore = best(['Baby cry, infant cry', 'Crying, sobbing']);
   const reasons = [];
 
-  if (catScore < 0.06) {
+  const petScore = best(['Domestic animals, pets', 'Animal']);
+  const weakCat = catScore >= 0.04 && petScore >= 0.2;       // 小さな声・短い声でも「動物の声」で猫らしさが少しあれば拾う
+  if ((catScore < 0.1 && !weakCat) || dogScore > catScore || babyScore > catScore) {
     return { isCat: false, catScore, topLabel: agg.top.name, reasons };
   }
 
@@ -293,7 +299,7 @@ export function interpret(agg, feat, context = 'none', seed = Date.now()) {
     intent = 'hiss'; reasons.push('「シャー」に近い音を検出');
   } else if (cat.Purr >= 0.2 && cat.Purr >= cat.Meow) {
     intent = 'purr'; reasons.push('ゴロゴロ音を検出');
-  } else if (cat.Caterwaul >= 0.2 || (feat.mainDuration > 1.6 && feat.loudness > 0.3)) {
+  } else if (cat.Caterwaul >= 0.4 && feat.mainDuration >= 1.5) {
     intent = 'caterwaul'; reasons.push('長くうなるような鳴き声');
   } else {
     // 「ニャー」系：長さ・回数・ピッチの上下で分ける
