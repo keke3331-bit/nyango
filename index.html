@@ -148,8 +148,10 @@ import { aggregateClassification, extractFeatures, interpret, yamnetVector, buil
 import { LABELS, MIN_PER_LABEL, quantize, combine, loadStats, predict, usablePool, counts, evaluate,
   addSample, listSamples, clearSamples, exportSamples, importSamples } from './learn.js';
 
+const NATIVE = window.NyangoNative || null;   // Androidアプリ内で動いているとき
 const MP_VER = '1.3.0';
-const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@${MP_VER}`;
+const MP_BASE = NATIVE ? new URL('./vendor/mediapipe', location.href).href
+  : `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@${MP_VER}`;
 const MODEL_URL = new URL('./models/yamnet.tflite', location.href).href;
 const MAX_SEC = 6;
 const HIST_KEY = 'nyango-history-v1';
@@ -186,7 +188,27 @@ let mode = (() => { try { return localStorage.getItem(MODE_KEY) || 'auto'; } cat
 let rec = null;      // マイクの状態
 let wakeLock = null;
 
+function levelOf(d) {
+  let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * d[i];
+  const rms = Math.sqrt(s / (d.length / 4));
+  ring.style.transform = `scale(${1 + Math.min(1, rms * 6) * 0.45})`;
+  return rms;
+}
 async function openMic(onChunk) {
+  if (NATIVE) {                                  // アプリ版：ネイティブの録音サービスから音声を受け取る
+    window.__nativeChunk = (b64) => {
+      const bin = atob(b64), n = bin.length >> 1, d = new Float32Array(n);
+      for (let i = 0; i < n; i++) {
+        let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+        if (v >= 32768) v -= 65536;
+        d[i] = v / 32768;
+      }
+      onChunk(d, levelOf(d), 16000);
+    };
+    const r = NATIVE.startListening();
+    if (r === 'pending') statusEl.textContent = 'マイク（と通知）の許可をお願いします';
+    return { native: true, ac: { sampleRate: 16000 } };
+  }
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   });
@@ -195,19 +217,21 @@ async function openMic(onChunk) {
   const proc = ac.createScriptProcessor(4096, 1, 1);
   proc.onaudioprocess = (ev) => {
     const d = new Float32Array(ev.inputBuffer.getChannelData(0));
-    let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * d[i];
-    const rms = Math.sqrt(s / (d.length / 4));
-    ring.style.transform = `scale(${1 + Math.min(1, rms * 6) * 0.45})`;
-    onChunk(d, rms, ac.sampleRate);
+    onChunk(d, levelOf(d), ac.sampleRate);
   };
   src.connect(proc); proc.connect(ac.destination);
   return { stream, ac, src, proc };
 }
 function closeMic() {
   if (!rec) return;
-  const { stream, ac, src, proc } = rec; rec = null;
-  proc.onaudioprocess = null; src.disconnect(); proc.disconnect();
-  stream.getTracks().forEach((t) => t.stop()); ac.close();
+  if (rec.native) {
+    rec = null; window.__nativeChunk = null;
+    try { NATIVE.stopListening(); } catch {}
+  } else {
+    const { stream, ac, src, proc } = rec; rec = null;
+    proc.onaudioprocess = null; src.disconnect(); proc.disconnect();
+    stream.getTracks().forEach((t) => t.stop()); ac.close();
+  }
   ring.style.transform = 'scale(1)'; ring.classList.remove('live');
   mic.classList.remove('rec');
   releaseWakeLock();
@@ -216,6 +240,15 @@ const join = (chunks) => {
   const out = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
   let off = 0; for (const c of chunks) { out.set(c, off); off += c.length; }
   return out;
+};
+
+// アプリ版：通知の「停止」やマイクの失敗で止まったとき
+window.__nativeStopped = (reason) => {
+  if (rec?.native) { rec = null; window.__nativeChunk = null; ring.style.transform = 'scale(1)'; ring.classList.remove('live'); mic.classList.remove('rec'); setIdleUI(); }
+  const msg = { denied: 'マイクが許可されていません。設定アプリ → アプリ → にゃん語ほんやく → 権限 から許可してください',
+    mic: 'マイクを開けませんでした。ほかのアプリが使っていないか確認してください',
+    foreground: '聞き取りを開始できませんでした。もう一度お試しください', notification: '聞き取りを停止しました' }[reason];
+  if (msg) statusEl.textContent = msg;
 };
 
 // ボタンで聞く：押してから最大6秒
@@ -259,16 +292,20 @@ async function startAuto() {
       const ev = st.ev; st.ev = null; st.pre = [];
       if (ev.loud < MIN || st.busy) return;
       st.busy = true;
-      setTimeout(() => {                                     // 録音処理を止めないよう後で解析
+      const run = () => {
         try { analyze(join(ev.chunks), sr, { auto: true }); } catch (e) { console.error(e); }
         st.busy = false;
-      }, 0);
+      };
+      if (NATIVE) run();                                     // アプリ版は裏でも止まらないよう即実行
+      else setTimeout(run, 0);                               // ブラウザ版は録音処理を止めないよう後で解析
     }
   });
   ring.classList.add('live');
   mic.classList.add('rec'); mic.textContent = '停止';
-  $('hint').textContent = '待機中…鳴いたら自動で訳します（画面はつけたままにしてください）';
-  requestWakeLock();
+  $('hint').textContent = NATIVE
+    ? '待機中…鳴いたら自動で訳します（画面を消しても続きます）'
+    : '待機中…鳴いたら自動で訳します（画面はつけたままにしてください）';
+  if (!NATIVE) requestWakeLock();
 }
 
 async function requestWakeLock() {
@@ -332,7 +369,8 @@ function analyze(buf, sr, { auto = false } = {}) {
   render(last);
   addHistory(last);
   if (auto) {
-    try { navigator.vibrate?.(120); } catch {}
+    try { NATIVE ? NATIVE.vibrate(120) : navigator.vibrate?.(120); } catch {}
+    try { NATIVE?.notify(`🐱「${r.phrase}」`, r.intentLabel + (pred ? `／${LABELS[pred.label]}` : '')); } catch {}
     const t = new Date();
     $('hint').textContent = `待機中…（${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')} に鳴き声を訳しました）`;
   }
@@ -412,9 +450,11 @@ function renderLearn() {
   box.append(p1, p2);
 }
 $('export').onclick = async () => {
+  const name = `nyango-learning-${new Date().toISOString().slice(0, 10)}.json`;
+  if (NATIVE) { NATIVE.saveText(name, await exportSamples()); return; }
   const blob = new Blob([await exportSamples()], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-  a.download = `nyango-learning-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+  a.download = name; a.click();
 };
 $('import').onchange = async (e) => {
   const f = e.target.files[0]; if (!f) return;
@@ -432,7 +472,8 @@ $('share').onclick = async () => {
   if (!last) return;
   const text = `🐱「${last.phrase}」\n（${last.intentLabel}／にゃん語ほんやく）`;
   try {
-    if (navigator.share) await navigator.share({ text, url: location.href });
+    if (NATIVE) NATIVE.share(`${text}\n${'https://keke3331-bit.github.io/nyango/'}`);
+    else if (navigator.share) await navigator.share({ text, url: location.href });
     else { await navigator.clipboard.writeText(text); statusEl.textContent = 'コピーしました'; }
   } catch { /* キャンセル */ }
 };
@@ -463,8 +504,9 @@ $('clear').onclick = () => { if (confirm('記録をすべて消しますか？')
 renderHistory();
 
 // ---------- PWA ----------
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+if (!NATIVE && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
 let deferred = null;
+window.__nativeSaved = () => { statusEl.textContent = '学習データを保存しました'; };
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; $('install').style.display = 'block'; });
 $('install').onclick = async () => { if (!deferred) return; deferred.prompt(); await deferred.userChoice; deferred = null; $('install').style.display = 'none'; };
 </script>
