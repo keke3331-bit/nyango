@@ -37,6 +37,10 @@
     color: #2b2118; font: inherit; font-size: 18px; font-weight: 800; box-shadow: 0 10px 30px #0006; }
   #mic:disabled { filter: grayscale(.7) brightness(.7); }
   #mic.rec { background: radial-gradient(circle at 35% 30%, #ff9a83, var(--accent2) 60%, #b8442c); color: #fff; }
+  .mode { justify-content: center; margin: 0 0 4px; }
+  .ring.live { animation: breathe 2.4s ease-in-out infinite; }
+  @keyframes breathe { 50% { opacity: .32; } }
+  #mic { font-size: 17px; }
   .hint { text-align: center; font-size: 13px; color: var(--muted); margin-bottom: 18px; }
 
   .result { background: var(--card); border-radius: 18px; padding: 18px; margin-bottom: 18px; display: none; }
@@ -90,6 +94,10 @@
   <div class="status" id="status">AIモデルを準備しています…</div>
 
 
+  <div class="ctx mode" id="mode">
+    <button data-mode="auto" aria-pressed="true">ずっと聞く</button>
+    <button data-mode="manual" aria-pressed="false">ボタンで聞く（6秒）</button>
+  </div>
   <div class="mic-wrap">
     <div class="ring" id="ring"></div>
     <button id="mic" disabled>準備中</button>
@@ -164,7 +172,7 @@ async function refreshSamples() {
 Promise.all([loadClassifier(), loadStats()]).then(async ([c, s]) => {
   classifier = c; stats = s;
   await refreshSamples();
-  mic.disabled = false; mic.textContent = '聞く';
+  mic.disabled = false; setIdleUI();
   statusEl.textContent = '準備できました。2回目以降はネットがなくても使えます';
 }).catch((e) => {
   console.error(e);
@@ -172,48 +180,122 @@ Promise.all([loadClassifier(), loadStats()]).then(async ([c, s]) => {
   statusEl.textContent = 'AIモデルを読み込めませんでした。通信状況を確認して再読み込みしてください';
 });
 
-// ---------- 録音 ----------
-let rec = null;
-async function startRec() {
+// ---------- 録音（ボタンで聞く／ずっと聞く） ----------
+const MODE_KEY = 'nyango-mode';
+let mode = (() => { try { return localStorage.getItem(MODE_KEY) || 'auto'; } catch { return 'auto'; } })();
+let rec = null;      // マイクの状態
+let wakeLock = null;
+
+async function openMic(onChunk) {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
   });
   const ac = new (window.AudioContext || window.webkitAudioContext)();
   const src = ac.createMediaStreamSource(stream);
   const proc = ac.createScriptProcessor(4096, 1, 1);
-  const chunks = [];
   proc.onaudioprocess = (ev) => {
-    const d = ev.inputBuffer.getChannelData(0);
-    chunks.push(new Float32Array(d));
-    let s = 0; for (let i = 0; i < d.length; i += 8) s += d[i] * d[i];
-    ring.style.transform = `scale(${1 + Math.min(1, Math.sqrt(s / (d.length / 8)) * 6) * 0.45})`;
-    if (chunks.length * 4096 / ac.sampleRate >= MAX_SEC) stopRec();
+    const d = new Float32Array(ev.inputBuffer.getChannelData(0));
+    let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * d[i];
+    const rms = Math.sqrt(s / (d.length / 4));
+    ring.style.transform = `scale(${1 + Math.min(1, rms * 6) * 0.45})`;
+    onChunk(d, rms, ac.sampleRate);
   };
   src.connect(proc); proc.connect(ac.destination);
-  rec = { stream, ac, src, proc, chunks };
+  return { stream, ac, src, proc };
+}
+function closeMic() {
+  if (!rec) return;
+  const { stream, ac, src, proc } = rec; rec = null;
+  proc.onaudioprocess = null; src.disconnect(); proc.disconnect();
+  stream.getTracks().forEach((t) => t.stop()); ac.close();
+  ring.style.transform = 'scale(1)'; ring.classList.remove('live');
+  mic.classList.remove('rec');
+  releaseWakeLock();
+}
+const join = (chunks) => {
+  const out = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  let off = 0; for (const c of chunks) { out.set(c, off); off += c.length; }
+  return out;
+};
+
+// ボタンで聞く：押してから最大6秒
+async function startManual() {
+  const chunks = [];
+  rec = await openMic((d, rms, sr) => {
+    chunks.push(d);
+    if (chunks.length * 4096 / sr >= MAX_SEC) stopManual();
+  });
+  rec.chunks = chunks;
   mic.classList.add('rec'); mic.textContent = '止める';
   $('hint').textContent = '聞いています…鳴き終わったら「止める」';
 }
-async function stopRec() {
+function stopManual() {
   if (!rec) return;
-  const { stream, ac, src, proc, chunks } = rec; rec = null;
-  proc.onaudioprocess = null; src.disconnect(); proc.disconnect();
-  stream.getTracks().forEach((t) => t.stop());
-  const sr = ac.sampleRate; ac.close();
-  ring.style.transform = 'scale(1)';
-  mic.classList.remove('rec'); mic.textContent = '解析中…'; mic.disabled = true;
-  const samplesBuf = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
-  let off = 0; for (const c of chunks) { samplesBuf.set(c, off); off += c.length; }
-  try { analyze(samplesBuf, sr); }
+  const chunks = rec.chunks, sr = rec.ac.sampleRate;
+  closeMic();
+  mic.textContent = '解析中…'; mic.disabled = true;
+  try { analyze(join(chunks), sr); }
   catch (e) { console.error(e); showMessage('解析に失敗しました。もう一度どうぞ'); }
-  finally {
-    mic.disabled = false; mic.textContent = '聞く';
-    $('hint').textContent = '猫が鳴いたらボタンを押して、スマホを近づけてください（最大6秒）';
-  }
+  finally { mic.disabled = false; setIdleUI(); }
 }
+
+// ずっと聞く：音が鳴った区間だけを自動で切り出して解析
+async function startAuto() {
+  const PRE = 0.4, TAIL = 0.7, MIN = 0.12;   // 秒
+  const st = { floor: 0.004, pre: [], ev: null, quiet: 0, busy: false };
+  rec = await openMic((d, rms, sr) => {
+    const dt = d.length / sr;
+    const thr = Math.max(st.floor * 4, 0.01);
+    if (!st.ev) {
+      st.pre.push(d); while (st.pre.length * dt > PRE) st.pre.shift();
+      if (rms > thr) { st.ev = { chunks: [...st.pre], loud: 0 }; st.quiet = 0; }
+      else st.floor = st.floor * 0.97 + rms * 0.03;           // 周りの静かさを少しずつ学ぶ
+      return;
+    }
+    st.ev.chunks.push(d);
+    if (rms > thr * 0.5) { st.quiet = 0; st.ev.loud += dt; } else st.quiet += dt;
+    const len = st.ev.chunks.length * dt;
+    if (st.quiet >= TAIL || len >= MAX_SEC) {
+      const ev = st.ev; st.ev = null; st.pre = [];
+      if (ev.loud < MIN || st.busy) return;
+      st.busy = true;
+      setTimeout(() => {                                     // 録音処理を止めないよう後で解析
+        try { analyze(join(ev.chunks), sr, { auto: true }); } catch (e) { console.error(e); }
+        st.busy = false;
+      }, 0);
+    }
+  });
+  ring.classList.add('live');
+  mic.classList.add('rec'); mic.textContent = '停止';
+  $('hint').textContent = '待機中…鳴いたら自動で訳します（画面はつけたままにしてください）';
+  requestWakeLock();
+}
+
+async function requestWakeLock() {
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch { wakeLock = null; }
+}
+function releaseWakeLock() { try { wakeLock?.release(); } catch {} wakeLock = null; }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && rec && mode === 'auto') requestWakeLock();
+});
+
+function setIdleUI() {
+  mic.textContent = mode === 'auto' ? '聞き取り開始' : '聞く';
+  $('hint').textContent = mode === 'auto'
+    ? 'ボタンを押すと、止めるまでずっと聞き取ります'
+    : '猫が鳴いたらボタンを押して、スマホを近づけてください（最大6秒）';
+  for (const b of $('mode').children) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+}
+$('mode').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b || b.dataset.mode === mode) return;
+  if (rec) closeMic();
+  mode = b.dataset.mode;
+  try { localStorage.setItem(MODE_KEY, mode); } catch {}
+  if (!mic.disabled) setIdleUI();
+});
 mic.addEventListener('click', async () => {
-  if (rec) return stopRec();
-  try { await startRec(); }
+  if (rec) { if (mode === 'auto') { closeMic(); setIdleUI(); } else stopManual(); return; }
+  try { mode === 'auto' ? await startAuto() : await startManual(); }
   catch (e) { console.error(e); statusEl.textContent = 'マイクを使えません。ブラウザの設定でマイクを許可してください'; }
 });
 
@@ -221,8 +303,9 @@ mic.addEventListener('click', async () => {
 const LABEL_JA = { Speech: '人の声', Silence: '静かな音', Music: '音楽', Dog: '犬の声', Bird: '鳥の声',
   'Inside, small room': '部屋の物音', Television: 'テレビの音' };
 
-function analyze(buf, sr) {
-  if (buf.length < sr * 0.3) { showMessage('短すぎました。もう一度どうぞ'); return; }
+let lastAutoNote = 0;
+function analyze(buf, sr, { auto = false } = {}) {
+  if (buf.length < sr * 0.3) { if (!auto) showMessage('短すぎました。もう一度どうぞ'); return; }
   const results = classifier.classify(buf, sr);
   const agg = aggregateClassification(results);
   const feat = extractFeatures(buf, sr);
@@ -237,6 +320,10 @@ function analyze(buf, sr) {
 
   const r = interpret(agg, feat, ctx);
   if (!r.isCat) {
+    if (auto) {                                    // ずっと聞くモードでは猫以外の音は静かに無視
+      $('hint').textContent = `待機中…（いまの音は「${LABEL_JA[r.topLabel] || r.topLabel}」っぽいので無視しました）`;
+      return;
+    }
     showMessage(`猫の声が聞き取れませんでした（聞こえたのは「${LABEL_JA[r.topLabel] || r.topLabel}」っぽい音）。もう少し近づけてみてください`);
     return;
   }
@@ -244,6 +331,11 @@ function analyze(buf, sr) {
   last = { ...r, pred, mel, q, at: Date.now(), taught: null };
   render(last);
   addHistory(last);
+  if (auto) {
+    try { navigator.vibrate?.(120); } catch {}
+    const t = new Date();
+    $('hint').textContent = `待機中…（${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')} に鳴き声を訳しました）`;
+  }
 }
 
 function showMessage(msg) {
