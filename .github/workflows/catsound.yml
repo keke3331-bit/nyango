@@ -1,0 +1,40 @@
+name: CatSound（気持ちラベル付きサンプル）の取り込み
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/catsound.yml']
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zenodo からダウンロード（Pandeya, Kim, Lee / CC BY 4.0）
+        run: |
+          mkdir -p /tmp/cs && cd /tmp/cs
+          curl -fL --max-time 600 -o s.zip "https://zenodo.org/api/records/4724180/files/CAT_SOUND_DB_SAMPLES.zip/content"
+          unzip -q s.zip
+          find . -type f | head -80
+          find . -type f | wc -l
+      - name: 16kHz・モノラルの wav にそろえて配置
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          mkdir -p data/catsound
+          cd /tmp/cs
+          find . -type f \( -iname '*.wav' -o -iname '*.mp3' -o -iname '*.flac' -o -iname '*.ogg' -o -iname '*.m4a' \) | while read f; do
+            cls=$(basename "$(dirname "$f")")
+            name=$(basename "$f"); name="${name%.*}"
+            out="$GITHUB_WORKSPACE/data/catsound/${cls}__${name}.wav"
+            ffmpeg -loglevel error -y -i "$f" -ac 1 -ar 16000 -sample_fmt s16 "$out"
+          done
+          ls -la $GITHUB_WORKSPACE/data/catsound | head -70
+          printf 'Cat Sound Classification Dataset V2 (samples) by Y. R. Pandeya, D. Kim, J. Lee. CC BY 4.0. https://zenodo.org/records/4724180\n' > $GITHUB_WORKSPACE/data/catsound/SOURCE.txt
+      - name: コミット
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase -q || true
+          git add data/catsound
+          git diff --cached --quiet || (git commit -m "CatSound サンプルを取り込み [skip ci]" && git push)
