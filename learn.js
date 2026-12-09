@@ -5,6 +5,12 @@ import { MEL_DIM } from './analysis.js';
 export const LABELS = {
   food: '🍚 ごはん前', door: '🚪 ドア・窓の前', pet: '🤲 撫でている', back: '🏠 帰宅・留守番後', stress: '🏥 病院・知らない場所',
 };
+// 気持ち（キーは analysis.js の訳の種類と同じ）
+export const MOODS = {
+  request: '🙏 お願い・甘え', demand: '📣 催促・要求', complain: '😾 不満・イヤ', lonely: '🥺 さみしい・不安',
+  hiss: '⚡ 怒り・警戒', purr: '😊 ごきげん', greet: '👋 あいさつ',
+};
+export const FIELDS = { label: LABELS, mood: MOODS };
 export const MIN_PER_LABEL = 3;
 const K = 3;
 const YAMNET_WEIGHT = 3; // CatMeows での検証で最も当たった重み
@@ -32,38 +38,44 @@ export async function loadStats(base = './data') {
 }
 
 // ---------- 推定（重み付きk近傍） ----------
-export function predict(vec, pool, k = K) {
+export function predict(vec, pool, k = K, field = 'label') {
   if (!pool.length) return null;
   const top = pool.map((p) => ({ p, s: dot(vec, p.vec) })).sort((a, b) => b.s - a.s).slice(0, k);
   const scores = {}; let total = 0;
   for (const { p, s } of top) {
     const w = Math.max(0, s) + 1e-6;
-    scores[p.label] = (scores[p.label] || 0) + w; total += w;
+    scores[p[field]] = (scores[p[field]] || 0) + w; total += w;
   }
   const ranked = Object.entries(scores).sort((a, b) => b[1] - a[1]);
   return { label: ranked[0][0], share: ranked[0][1] / total, ranked, topSim: top[0].s };
 }
 
-/** 学習に使える状況（3件以上たまった状況）だけで当てる */
-export function usablePool(items) {
-  const c = counts(items);
-  return items.filter((x) => c[x.label] >= MIN_PER_LABEL);
+/** 学習に使える答え（3件以上たまったもの）だけで当てる。field = 'label'（状況）or 'mood'（気持ち） */
+export function usablePool(items, field = 'label') {
+  const c = counts(items, field);
+  return items.filter((x) => x[field] && c[x[field]] >= MIN_PER_LABEL);
 }
-export function counts(items) {
-  const c = {}; for (const x of items) c[x.label] = (c[x.label] || 0) + 1; return c;
+export function counts(items, field = 'label') {
+  const c = {}; for (const x of items) if (x[field]) c[x[field]] = (c[x[field]] || 0) + 1; return c;
+}
+/** 2種類以上が学習済みなら推定する */
+export function predictField(vec, items, field) {
+  const pool = usablePool(items, field);
+  if (new Set(pool.map((x) => x[field])).size < 2) return null;
+  return predict(vec, pool, K, field);
 }
 
 /** 1件ずつ抜いて残りで当てる（自分の猫のデータでの精度チェック） */
-export function evaluate(items) {
-  const pool = usablePool(items);
-  const labels = new Set(pool.map((x) => x.label));
+export function evaluate(items, field = 'label') {
+  const pool = usablePool(items, field);
+  const labels = new Set(pool.map((x) => x[field]));
   if (labels.size < 2) return null;
   let ok = 0;
   pool.forEach((x, i) => {
-    const r = predict(x.vec, pool.filter((_, j) => j !== i));
-    if (r && r.label === x.label) ok++;
+    const r = predict(x.vec, pool.filter((_, j) => j !== i), K, field);
+    if (r && r.label === x[field]) ok++;
   });
-  const c = counts(pool);
+  const c = counts(pool, field);
   return { acc: ok / pool.length, n: pool.length, labels: labels.size, majority: Math.max(...Object.values(c)) / pool.length };
 }
 
@@ -85,26 +97,32 @@ async function tx(mode, fn) {
     t.onerror = () => rej(t.error);
   });
 }
-export const addSample = (label, mel, q) =>
-  tx('readwrite', (s) => s.add({ label, at: Date.now(), mel: Array.from(mel), q: Array.from(q) }));
+export const addSample = (fields, mel, q) =>
+  tx('readwrite', (s) => s.add({ ...fields, at: Date.now(), mel: Array.from(mel), q: Array.from(q) }));
+export async function updateSample(id, patch) {
+  const row = await tx('readonly', (s) => s.get(id));
+  if (!row) return;
+  await tx('readwrite', (s) => s.put({ ...row, ...patch }));
+}
 export async function listSamples(stats) {
   const rows = (await tx('readonly', (s) => s.getAll())) || [];
-  return rows.map((r) => ({ id: r.id, label: r.label, at: r.at, vec: combine(r.mel, r.q, stats) }));
+  return rows.map((r) => ({ id: r.id, label: r.label || null, mood: r.mood || null, at: r.at, vec: combine(r.mel, r.q, stats) }));
 }
 export const deleteSample = (id) => tx('readwrite', (s) => s.delete(id));
 export const clearSamples = () => tx('readwrite', (s) => s.clear());
 
 export async function exportSamples() {
   const rows = (await tx('readonly', (s) => s.getAll())) || [];
-  return JSON.stringify({ app: 'nyango', version: 2, samples: rows.map(({ label, at, mel, q }) => ({ label, at, mel, q })) });
+  return JSON.stringify({ app: 'nyango', version: 3, samples: rows.map(({ label, mood, at, mel, q }) => ({ label, mood, at, mel, q })) });
 }
 export async function importSamples(text) {
   const data = JSON.parse(text);
   if (data.app !== 'nyango' || !Array.isArray(data.samples)) throw new Error('にゃん語ほんやくの学習データではありません');
   let n = 0;
   for (const s of data.samples) {
-    if (!LABELS[s.label] || s.mel?.length !== MEL_DIM || !Array.isArray(s.q)) continue;
-    await tx('readwrite', (st) => st.add({ label: s.label, at: s.at, mel: s.mel, q: s.q }));
+    const label = LABELS[s.label] ? s.label : null, mood = MOODS[s.mood] ? s.mood : null;
+    if ((!label && !mood) || s.mel?.length !== MEL_DIM || !Array.isArray(s.q)) continue;
+    await tx('readwrite', (st) => st.add({ label, mood, at: s.at, mel: s.mel, q: s.q }));
     n++;
   }
   return n;

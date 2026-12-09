@@ -1,5 +1,5 @@
 // アプリ本体は先に保存、AIモデルとライブラリは初回に取得したものを保存してオフラインでも動かす
-const VERSION = 'nyango-v4';
+const VERSION = 'nyango-v5';
 const SHELL = ['./', './index.html', './analysis.js', './learn.js', './manifest.json', './icons/icon-192.png', './icons/icon-512.png',
   './models/yamnet.tflite', './data/model_stats.json'];
 const RUNTIME_HOSTS = ['cdn.jsdelivr.net'];

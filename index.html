@@ -70,6 +70,9 @@
   footer { margin-top: 26px; font-size: 11.5px; color: var(--muted); line-height: 1.7; }
   .teach { margin-top: 16px; }
   .teach .ctx { margin: 8px 0 6px; }
+  .sub { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .lh { font-size: 12.5px; font-weight: 700; color: var(--accent); margin: 10px 0 2px; }
+  .lh:first-child { margin-top: 0; }
   .note { font-size: 12.5px; color: var(--ok); min-height: 1.2em; }
   .learn { background: var(--card); border-radius: 14px; padding: 14px; font-size: 13.5px; line-height: 1.7; }
   .bar { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
@@ -112,8 +115,11 @@
       <ul id="reasons"></ul>
     </details>
     <div class="teach" id="teach">
-      <div class="label">正解の状況を教える（学習します）</div>
-      <div class="ctx" id="teachBtns"></div>
+      <div class="label">正解を教える（学習します）</div>
+      <div class="sub">状況</div>
+      <div class="ctx" id="teachLabel"></div>
+      <div class="sub">気持ち</div>
+      <div class="ctx" id="teachMood"></div>
       <div class="note" id="teachNote"></div>
     </div>
     <div class="actions">
@@ -145,8 +151,8 @@
 
 <script type="module">
 import { aggregateClassification, extractFeatures, interpret, yamnetVector, buildVector, melFeatures } from './analysis.js';
-import { LABELS, MIN_PER_LABEL, quantize, combine, loadStats, predict, usablePool, counts, evaluate,
-  addSample, listSamples, clearSamples, exportSamples, importSamples } from './learn.js';
+import { LABELS, MOODS, FIELDS, MIN_PER_LABEL, quantize, combine, loadStats, predictField, counts, evaluate,
+  addSample, updateSample, listSamples, clearSamples, exportSamples, importSamples } from './learn.js';
 
 const NATIVE = window.NyangoNative || null;   // Androidアプリ内で動いているとき
 const MP_VER = '1.3.0';
@@ -350,12 +356,11 @@ function analyze(buf, sr, { auto = false } = {}) {
   const q = quantize(buildVector(yamnetVector(results), feat));
   const vec = combine(mel, q, stats);
 
-  const pool = usablePool(samples);
-  const learnedLabels = new Set(pool.map((x) => x.label));
-  const pred = learnedLabels.size >= 2 ? predict(vec, pool) : null;
+  const pred = predictField(vec, samples, 'label');
+  const moodPred = predictField(vec, samples, 'mood');
   const ctx = pred && pred.share >= 0.5 ? pred.label : 'none';
 
-  const r = interpret(agg, feat, ctx);
+  const r = interpret(agg, feat, ctx, Date.now(), moodPred && moodPred.share >= 0.5 ? moodPred.label : null);
   if (!r.isCat) {
     if (auto) {                                    // ずっと聞くモードでは猫以外の音は静かに無視
       $('hint').textContent = `待機中…（いまの音は「${LABEL_JA[r.topLabel] || r.topLabel}」っぽいので無視しました）`;
@@ -365,7 +370,8 @@ function analyze(buf, sr, { auto = false } = {}) {
     return;
   }
   if (pred) r.reasons.unshift(`学習した声との比較: ${LABELS[pred.label]} に近い（${Math.round(pred.share * 100)}%）`);
-  last = { ...r, pred, mel, q, at: Date.now(), taught: null };
+  if (moodPred) r.reasons.unshift(`学習した声との比較: ${MOODS[moodPred.label]} に近い（${Math.round(moodPred.share * 100)}%）`);
+  last = { ...r, pred, moodPred, mel, q, at: Date.now(), sampleId: null, taught: { label: null, mood: null } };
   render(last);
   addHistory(last);
   if (auto) {
@@ -393,6 +399,7 @@ function render(r) {
   $('phrase').textContent = `「${r.phrase}」`;
   $('meta').replaceChildren(chip(r.intentLabel, 'intent'));
   if (r.pred) $('meta').append(chip(`状況の推定: ${LABELS[r.pred.label]}${r.pred.share < 0.5 ? '？' : ''}`));
+  if (r.moodPred) $('meta').append(chip(`気持ちの推定: ${MOODS[r.moodPred.label]}${r.moodPred.share < 0.5 ? '？' : ''}`));
   else $('meta').append(chip('状況: まだ学習前'));
   $('reasons').replaceChildren(...[...r.reasons, `猫の声らしさ（AIスコア）: ${Math.round(r.catScore * 100)}%`].map((t) => {
     const li = document.createElement('li'); li.textContent = t; return li;
@@ -401,53 +408,67 @@ function render(r) {
   setDetailsVisible(true);
 }
 
-// ---------- 学習（正解を教える） ----------
+// ---------- 学習（正解を教える：状況と気持ち） ----------
+const FIELD_NAME = { label: '状況', mood: '気持ち' };
 function renderTeach() {
-  const box = $('teachBtns'); box.innerHTML = '';
-  for (const [key, name] of Object.entries(LABELS)) {
-    const b = document.createElement('button');
-    b.textContent = name; b.dataset.label = key;
-    b.setAttribute('aria-pressed', String(last?.taught === key));
-    box.append(b);
+  for (const field of ['label', 'mood']) {
+    const box = $(field === 'label' ? 'teachLabel' : 'teachMood'); box.innerHTML = '';
+    for (const [key, name] of Object.entries(FIELDS[field])) {
+      const b = document.createElement('button');
+      b.textContent = name; b.dataset.field = field; b.dataset.key = key;
+      b.setAttribute('aria-pressed', String(last?.taught?.[field] === key));
+      box.append(b);
+    }
   }
-  $('teachNote').textContent = last?.taught ? '覚えました' : '鳴いたときの状況をタップすると、二葉専用の学習データになります';
+  if (!last?.sampleId) $('teachNote').textContent = '状況・気持ちのどちらか（両方でも）をタップすると、二葉専用の学習データになります';
 }
-$('teachBtns').addEventListener('click', async (e) => {
-  const b = e.target.closest('button'); if (!b || !last || last.taught) return;
-  const label = b.dataset.label;
+async function teach(field, key) {
+  if (!last) return;
   try {
-    await addSample(label, last.mel, last.q);
-    last.taught = label;
+    if (!last.sampleId) last.sampleId = await addSample({ [field]: key }, last.mel, last.q);
+    else await updateSample(last.sampleId, { [field]: key });
+    last.taught[field] = key;
     await refreshSamples();
-    const n = counts(samples)[label] || 0;
     renderTeach();
+    const n = counts(samples, field)[key] || 0;
     $('teachNote').textContent = n < MIN_PER_LABEL
-      ? `覚えました（${LABELS[label]}: ${n}件。あと${MIN_PER_LABEL - n}件で学習に使われます）`
-      : `覚えました（${LABELS[label]}: ${n}件）`;
+      ? `覚えました（${FIELDS[field][key]}: ${n}件。あと${MIN_PER_LABEL - n}件で学習に使われます）`
+      : `覚えました（${FIELDS[field][key]}: ${n}件）`;
     const h = loadHistory(); const it = h.find((x) => x.at === last.at);
-    if (it) { it.taught = label; saveHistory(h); renderHistory(); }
+    if (it) { it.taught = { ...(it.taught || {}), [field]: key }; saveHistory(h); renderHistory(); }
   } catch (err) { console.error(err); $('teachNote').textContent = '保存できませんでした'; }
-});
+}
+for (const id of ['teachLabel', 'teachMood']) {
+  $(id).addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    teach(b.dataset.field, b.dataset.key);
+  });
+}
 
 function renderLearn() {
-  const c = counts(samples), box = $('learn'); box.innerHTML = '';
-  for (const [key, name] of Object.entries(LABELS)) {
-    const n = c[key] || 0;
-    const row = document.createElement('div'); row.className = 'bar';
-    row.innerHTML = `<span></span><span class="track"><i style="width:${Math.min(100, n / 10 * 100)}%"></i></span><b></b>`;
-    row.children[0].textContent = name;
-    row.children[2].textContent = n >= MIN_PER_LABEL ? `${n}件` : `${n}/${MIN_PER_LABEL}`;
-    box.append(row);
+  const box = $('learn'); box.innerHTML = '';
+  for (const field of ['label', 'mood']) {
+    const h = document.createElement('div'); h.className = 'lh'; h.textContent = FIELD_NAME[field]; box.append(h);
+    const c = counts(samples, field);
+    for (const [key, name] of Object.entries(FIELDS[field])) {
+      const n = c[key] || 0;
+      const row = document.createElement('div'); row.className = 'bar';
+      row.innerHTML = `<span></span><span class="track"><i style="width:${Math.min(100, n / 10 * 100)}%"></i></span><b></b>`;
+      row.children[0].textContent = name;
+      row.children[2].textContent = n >= MIN_PER_LABEL ? `${n}件` : `${n}/${MIN_PER_LABEL}`;
+      box.append(row);
+    }
+    const ev = evaluate(samples, field);
+    const p = document.createElement('p');
+    p.textContent = ev
+      ? `${FIELD_NAME[field]}の的中率（1件ずつ伏せて確認）: ${Math.round(ev.acc * 100)}%（${ev.labels}種類・${ev.n}件。全部同じ答えにした場合は${Math.round(ev.majority * 100)}%）`
+      : `3件以上たまった${FIELD_NAME[field]}が2種類になると、${FIELD_NAME[field]}の推定が始まります`;
+    box.append(p);
   }
-  const ev = evaluate(samples);
-  const p1 = document.createElement('p');
-  p1.textContent = ev
-    ? `いまの的中率（1件ずつ伏せて確認）: ${Math.round(ev.acc * 100)}%（${ev.labels}状況・${ev.n}件。全部同じ答えにした場合は${Math.round(ev.majority * 100)}%）`
-    : `3件以上たまった状況が2つになると、状況の推定が始まります`;
   const b = stats?.benchmark;
   const p2 = document.createElement('p');
   if (b) p2.textContent = `参考：公開データ（${b.cats}匹・${b.clips}件）では、同じ猫の声で学習すると的中率${Math.round(b.sameCat * 100)}%（当てずっぽう${Math.round(b.sameCatMajority * 100)}%）。ほかの猫の声だけでは${Math.round(b.otherCats * 100)}%で、当てずっぽうと変わりませんでした。だから自分の猫の声で育てます。`;
-  box.append(p1, p2);
+  box.append(p2);
 }
 $('export').onclick = async () => {
   const name = `nyango-learning-${new Date().toISOString().slice(0, 10)}.json`;
@@ -483,7 +504,7 @@ function loadHistory() { try { return JSON.parse(localStorage.getItem(HIST_KEY))
 function saveHistory(h) { try { localStorage.setItem(HIST_KEY, JSON.stringify(h.slice(0, 100))); } catch {} }
 function addHistory(r) {
   const h = loadHistory();
-  h.unshift({ at: r.at, phrase: r.phrase, intentLabel: r.intentLabel, pred: r.pred?.label || null, taught: null });
+  h.unshift({ at: r.at, phrase: r.phrase, intentLabel: r.intentLabel, pred: r.pred?.label || null, moodPred: r.moodPred?.label || null, taught: null });
   saveHistory(h); renderHistory();
 }
 function renderHistory() {
@@ -496,7 +517,12 @@ function renderHistory() {
     time.textContent = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     const body = document.createElement('span'); body.textContent = `「${x.phrase}」`;
     const fb = document.createElement('span'); fb.className = 'fb';
-    fb.textContent = x.taught ? `正解: ${LABELS[x.taught]}${x.pred ? (x.pred === x.taught ? ' ⭕' : ' ❌') : ''}` : x.intentLabel;
+    const t = typeof x.taught === 'string' ? { label: x.taught } : (x.taught || {});
+    const mark = (p, a) => (p && a ? (p === a ? ' ⭕' : ' ❌') : '');
+    const parts = [];
+    if (t.label) parts.push(`${LABELS[t.label]}${mark(x.pred, t.label)}`);
+    if (t.mood) parts.push(`${MOODS[t.mood]}${mark(x.moodPred, t.mood)}`);
+    fb.textContent = parts.length ? `正解: ${parts.join('・')}` : x.intentLabel;
     li.append(time, body, fb); ul.append(li);
   }
 }

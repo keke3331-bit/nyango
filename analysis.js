@@ -278,25 +278,31 @@ const INTENT_LABEL = {
 const pick = (arr, seed) => arr[Math.abs(Math.floor(seed)) % arr.length];
 
 /** 分類結果＋音響特徴＋状況から、意図とフレーズを決める */
-export function interpret(agg, feat, context = 'none', seed = Date.now()) {
+export function interpret(agg, feat, context = 'none', seed = Date.now(), learnedMood = null) {
   const { cat } = agg;
   const all = agg.all || {};
   const best = (names) => Math.max(0, ...names.map((n) => all[n] || 0));
   const catScore = Math.max(cat.Meow, cat.Purr, cat.Hiss, cat.Caterwaul, cat.Cat);
   // 犬の声・赤ちゃんの泣き声のほうが強いときは猫と判定しない（公開データでのテスト結果から）
-  const dogScore = best(['Dog', 'Bark', 'Howl', 'Whimper (dog)', 'Bow-wow', 'Growling', 'Yip']);
+  const dogScore = best(['Dog', 'Bark', 'Howl', 'Whimper (dog)', 'Bow-wow', 'Yip']);
   const babyScore = best(['Baby cry, infant cry', 'Crying, sobbing']);
+  const growl = all.Growling || 0;
   const reasons = [];
 
   const petScore = best(['Domestic animals, pets', 'Animal']);
   const weakCat = catScore >= 0.04 && petScore >= 0.2;       // 小さな声・短い声でも「動物の声」で猫らしさが少しあれば拾う
-  if ((catScore < 0.1 && !weakCat) || dogScore > catScore || babyScore > catScore) {
+  const growlCat = growl >= 0.3 && growl >= dogScore && petScore >= 0.3; // 猫の「ウーッ」（うなり声）
+  const dogWins = dogScore > catScore && catScore < 0.12 && !growlCat;   // 猫らしさがはっきりあれば、犬っぽさより優先
+  if ((catScore < 0.1 && !weakCat && !growlCat) || dogWins || babyScore > catScore) {
     return { isCat: false, catScore, topLabel: agg.top.name, reasons };
   }
+  const shownScore = Math.max(catScore, growlCat ? growl : 0);
 
   let intent;
   if (cat.Hiss >= 0.2 && cat.Hiss >= cat.Meow) {
     intent = 'hiss'; reasons.push('「シャー」に近い音を検出');
+  } else if (growlCat && growl >= catScore) {
+    intent = 'hiss'; reasons.push('「ウーッ」とうなる声を検出');
   } else if (cat.Purr >= 0.2 && cat.Purr >= cat.Meow) {
     intent = 'purr'; reasons.push('ゴロゴロ音を検出');
   } else if (cat.Caterwaul >= 0.4 && feat.mainDuration >= 1.5) {
@@ -321,11 +327,16 @@ export function interpret(agg, feat, context = 'none', seed = Date.now()) {
     }
   }
 
+  // 学習した気持ちがあれば、ルールより優先（「シャー」「ゴロゴロ」など音ではっきり分かるものは除く）
+  if (learnedMood && PHRASES[learnedMood] && !['hiss', 'purr'].includes(intent)) {
+    intent = learnedMood;
+    reasons.unshift('教えてもらった鳴き声から気持ちを推定');
+  }
   const ctx = CONTEXT_PHRASES[context];
   const meowIntent = !['hiss', 'purr', 'caterwaul'].includes(intent);
   const ctxPhrase = ctx && (ctx[intent] || (meowIntent ? ctx.talk : null));
   const phrase = ctxPhrase || pick(PHRASES[intent], seed);
 
-  const confidence = catScore >= 0.5 ? '高め' : catScore >= 0.25 ? 'ふつう' : '低め';
-  return { isCat: true, intent, intentLabel: INTENT_LABEL[intent], phrase, confidence, catScore, reasons };
+  const confidence = shownScore >= 0.5 ? '高め' : shownScore >= 0.25 ? 'ふつう' : '低め';
+  return { isCat: true, intent, intentLabel: INTENT_LABEL[intent], phrase, confidence, catScore: shownScore, reasons };
 }

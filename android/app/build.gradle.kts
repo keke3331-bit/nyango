@@ -8,7 +8,7 @@ val webRoot = rootProject.projectDir.parentFile
 val copyWebAssets by tasks.registering(Copy::class) {
     from(webRoot) {
         include("index.html", "analysis.js", "learn.js", "manifest.json",
-            "icons/**", "models/**", "data/model_stats.json", "vendor/**")
+            "icons/**", "models/yamnet.tflite", "data/model_stats.json", "vendor/**")
     }
     into(layout.buildDirectory.dir("generated/webassets/www"))
 }
