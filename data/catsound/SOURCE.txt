@@ -1,0 +1,1 @@
+Cat Sound Classification Dataset V2 (samples) by Y. R. Pandeya, D. Kim, J. Lee. CC BY 4.0. https://zenodo.org/records/4724180
